@@ -121,8 +121,15 @@ func (u *AuthConfigStatusUpdater) updateAuthConfigStatus(ctx context.Context, re
 		attribute.Int("authconfig.total_hosts_count", len(authConfig.Spec.Hosts)),
 	)
 
+	// opa v0 migration warning
+	var migratedPolicies []string
+	if reportAvailable {
+		migratedPolicies = report.MigratedPolicies
+	}
+	changed := updateStatusOpaV0Migration(authConfig, migratedPolicies)
+
 	// available
-	changed := updateStatusAvailable(authConfig, len(linkedHosts) > 0)
+	changed = updateStatusAvailable(authConfig, len(linkedHosts) > 0) || changed
 	if changed {
 		span.AddEvent("authconfig.status_available_changed")
 	}
@@ -286,6 +293,36 @@ func updateStatusSummary(authConfig *api.AuthConfig, newLinkedHosts []string) (c
 		authConfig.Status.Summary = new
 	}
 
+	return
+}
+
+// updateStatusOpaV0Migration sets a Warning condition on the AuthConfig when inline OPA
+// policies have been auto-migrated from Rego v0 to v1 syntax, and clears it once no
+// migration is needed. The condition warns that auto-migration will be removed in a
+// future release and that operators should update their source manifests.
+func updateStatusOpaV0Migration(authConfig *api.AuthConfig, migratedPolicies []string) (changed bool) {
+	if len(migratedPolicies) == 0 {
+		for i, c := range authConfig.Status.Conditions {
+			if c.Type == api.StatusConditionOpaRegoV0Detected {
+				authConfig.Status.Conditions = append(authConfig.Status.Conditions[:i], authConfig.Status.Conditions[i+1:]...)
+				return true
+			}
+		}
+		return false
+	}
+
+	message := fmt.Sprintf(
+		"OPA policies [%s] contain Rego v0 syntax and are being adapted to v1 at runtime. "+
+			"This runtime adaptation will be removed in a future release; update your source manifests to use Rego v1 syntax.",
+		strings.Join(migratedPolicies, ", "),
+	)
+
+	authConfig.Status.Conditions, changed = updateStatusConditions(authConfig.Status.Conditions, api.AuthConfigStatusCondition{
+		Type:    api.StatusConditionOpaRegoV0Detected,
+		Status:  k8score.ConditionTrue,
+		Reason:  "RegoV0RuntimeAdapted",
+		Message: message,
+	})
 	return
 }
 

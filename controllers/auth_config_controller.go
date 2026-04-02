@@ -99,6 +99,9 @@ func (r *AuthConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	r.StatusReport.Set(resourceId, api.StatusReasonReconciling, "", []string{})
 
+	var migratedPolicies []string
+	defer func() { r.StatusReport.SetMigratedPolicies(resourceId, migratedPolicies) }()
+
 	var linkedHosts, looseHosts []string
 
 	authConfig := api.AuthConfig{}
@@ -151,6 +154,15 @@ func (r *AuthConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if err := r.cleanConfigs(ctx, resourceId); err != nil {
 			logger.Error(err, failedToCleanConfig)
 			span.RecordError(err)
+		}
+
+		var err error
+		migratedPolicies, err = r.migrateOPAPolicies(log.IntoContext(ctx, logger), &authConfig)
+		if err != nil {
+			r.StatusReport.Set(resourceId, api.StatusReasonInvalidResource, err.Error(), []string{})
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "failed to migrate OPA policies")
+			return ctrl.Result{}, err
 		}
 
 		translatedAuthConfig, err := r.translateAuthConfig(log.IntoContext(ctx, logger), &authConfig)
@@ -226,6 +238,43 @@ func (r *AuthConfigReconciler) cleanConfigs(ctx context.Context, resourceId stri
 		span.AddEvent("authconfig.no_hosts_to_clean")
 	}
 	return nil
+}
+
+// migrateOPAPolicies migrates inline Rego v0 policies to v1 syntax in-memory so the
+// evaluator can compile them under strict v1 mode. The AuthConfig spec is intentionally
+// NOT patched: the in-memory migration keeps the cluster state consistent with the
+// operator's source manifests (GitOps-safe), and the returned policy names are used to
+// set a persistent status condition warning operators to update their source manifests.
+// External OPA policies cannot be migrated automatically; a warning is logged for each.
+// Returns the names of policies that required migration.
+func (r *AuthConfigReconciler) migrateOPAPolicies(ctx context.Context, authConfig *api.AuthConfig) ([]string, error) {
+	logger := log.FromContext(ctx)
+	var migratedPolicies []string
+
+	for authzName, authorization := range authConfig.Spec.Authorization {
+		if authorization.GetMethod() != api.OpaAuthorization {
+			continue
+		}
+		opa := authorization.Opa
+		if opa.External != nil {
+			logger.Info("OPA policy uses an external source; manual migration to Rego v1 syntax may be required", "policy", authzName)
+			continue
+		}
+		if opa.Rego == "" || authorization_evaluators.IsRegoV1(opa.Rego) {
+			continue
+		}
+		migratedRego, _, err := authorization_evaluators.MigrateRegoV0ToV1(opa.Rego)
+		if err != nil {
+			return nil, fmt.Errorf("failed to migrate OPA policy %q to Rego v1: %w", authzName, err)
+		}
+		opa.Rego = migratedRego
+		authorization.Opa = opa
+		authConfig.Spec.Authorization[authzName] = authorization
+		migratedPolicies = append(migratedPolicies, authzName)
+		logger.Info("OPA policy uses Rego v0 syntax; running migrated version in-memory — update your source manifests to use Rego v1 syntax", "policy", authzName)
+	}
+
+	return migratedPolicies, nil
 }
 
 func (r *AuthConfigReconciler) translateAuthConfig(ctx context.Context, authConfig *api.AuthConfig) (*evaluators.AuthConfig, error) {

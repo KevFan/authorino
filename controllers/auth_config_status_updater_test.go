@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	api "github.com/kuadrant/authorino/api/v1beta3"
@@ -158,6 +159,60 @@ func TestAuthConfigStatusUpdater_HostNotLinked(t *testing.T) {
 	assert.Equal(t, status.Conditions[1].Message, "One or more hosts are not linked to the resource")
 	assert.Equal(t, len(status.Summary.HostsReady), 1)
 	assert.Equal(t, status.Summary.HostsReady[0], "my-api.com")
+}
+
+func TestAuthConfigStatusUpdater_OpaV0MigrationConditionSet(t *testing.T) {
+	authConfig := mockStatusUpdateAuthConfig()
+	resourceName := types.NamespacedName{Namespace: authConfig.Namespace, Name: authConfig.Name}
+	client := newTestK8sClient(&authConfig)
+	reconciler := mockStatusUpdaterReconciler(client)
+	reconciler.StatusReport.Set(resourceName.String(), api.StatusReasonReconciled, "", []string{"echo-api"})
+	reconciler.StatusReport.SetMigratedPolicies(resourceName.String(), []string{"policy-a", "policy-b"})
+
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: resourceName})
+
+	assert.NilError(t, err)
+
+	authConfigCheck := api.AuthConfig{}
+	_ = client.Get(context.TODO(), resourceName, &authConfigCheck)
+
+	var migrationCondition *api.AuthConfigStatusCondition
+	for i := range authConfigCheck.Status.Conditions {
+		if authConfigCheck.Status.Conditions[i].Type == api.StatusConditionOpaRegoV0Detected {
+			migrationCondition = &authConfigCheck.Status.Conditions[i]
+			break
+		}
+	}
+	assert.Check(t, migrationCondition != nil, "expected OpaRegoV0Detected condition to be set")
+	assert.Equal(t, migrationCondition.Status, k8score.ConditionTrue)
+	assert.Equal(t, migrationCondition.Reason, "RegoV0RuntimeAdapted")
+	assert.Check(t, strings.Contains(migrationCondition.Message, "policy-a"))
+	assert.Check(t, strings.Contains(migrationCondition.Message, "policy-b"))
+	assert.Check(t, strings.Contains(migrationCondition.Message, "future release"))
+}
+
+func TestAuthConfigStatusUpdater_OpaV0MigrationConditionCleared(t *testing.T) {
+	authConfig := mockStatusUpdateAuthConfig()
+	// Pre-set the migration condition as if it was set on a previous reconcile.
+	authConfig.Status.Conditions = []api.AuthConfigStatusCondition{
+		{Type: api.StatusConditionOpaRegoV0Detected, Status: k8score.ConditionTrue, Reason: "AutoMigrated"},
+	}
+	resourceName := types.NamespacedName{Namespace: authConfig.Namespace, Name: authConfig.Name}
+	client := newTestK8sClient(&authConfig)
+	reconciler := mockStatusUpdaterReconciler(client)
+	// No migrated policies this reconcile — user has fixed their Rego.
+	reconciler.StatusReport.Set(resourceName.String(), api.StatusReasonReconciled, "", []string{"echo-api"})
+
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: resourceName})
+
+	assert.NilError(t, err)
+
+	authConfigCheck := api.AuthConfig{}
+	_ = client.Get(context.TODO(), resourceName, &authConfigCheck)
+
+	for _, c := range authConfigCheck.Status.Conditions {
+		assert.Check(t, c.Type != api.StatusConditionOpaRegoV0Detected, "expected OpaRegoV0Detected condition to be removed")
+	}
 }
 
 func mockStatusUpdateAuthConfig() api.AuthConfig {

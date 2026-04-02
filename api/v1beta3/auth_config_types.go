@@ -64,8 +64,9 @@ const (
 	CookieCredentials
 
 	// Status conditions
-	StatusConditionAvailable StatusConditionType = "Available"
-	StatusConditionReady     StatusConditionType = "Ready"
+	StatusConditionAvailable         StatusConditionType = "Available"
+	StatusConditionReady             StatusConditionType = "Ready"
+	StatusConditionOpaRegoV0Detected StatusConditionType = "OpaRegoV0Detected"
 
 	// Status reasons
 	StatusReasonReconciling     string = "Reconciling"

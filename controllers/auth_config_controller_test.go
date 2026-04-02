@@ -8,6 +8,7 @@ import (
 
 	api "github.com/kuadrant/authorino/api/v1beta3"
 	"github.com/kuadrant/authorino/pkg/evaluators"
+	authorization_evaluators "github.com/kuadrant/authorino/pkg/evaluators/authorization"
 	"github.com/kuadrant/authorino/pkg/httptest"
 	"github.com/kuadrant/authorino/pkg/index"
 	mock_index "github.com/kuadrant/authorino/pkg/index/mocks"
@@ -80,7 +81,7 @@ func newTestAuthConfig(authConfigLabels map[string]string) api.AuthConfig {
 				AuthorizationMethodSpec: api.AuthorizationMethodSpec{
 					Opa: &api.OpaAuthorizationSpec{
 						Rego: `
-			allow {
+			allow if {
               method := object.get(input.context.request.http, "method", "")
               path := object.get(input.context.request.http, "path", "")
               method == "GET"
@@ -428,6 +429,116 @@ func TestBootstrapIndex(t *testing.T) {
 	_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: authConfigName})
 
 	assert.NilError(t, err)
+}
+
+func TestMigrateOPAPolicies_MigratesV0InlineRegoInMemory(t *testing.T) {
+	v0Rego := `allow { input.context.request.http.method == "GET" }`
+	authConfig := api.AuthConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec: api.AuthConfigSpec{
+			Authorization: map[string]api.AuthorizationSpec{
+				"policy": {
+					AuthorizationMethodSpec: api.AuthorizationMethodSpec{
+						Opa: &api.OpaAuthorizationSpec{Rego: v0Rego},
+					},
+				},
+			},
+		},
+	}
+	k8sClient := newTestK8sClient(&authConfig)
+	reconciler := newTestAuthConfigReconciler(k8sClient, index.NewIndex())
+
+	migrated, err := reconciler.migrateOPAPolicies(context.Background(), &authConfig)
+
+	assert.NilError(t, err)
+	assert.DeepEqual(t, migrated, []string{"policy"})
+
+	// In-memory copy must have valid v1 Rego so the evaluator can compile it.
+	assert.Check(t, authorization_evaluators.IsRegoV1(authConfig.Spec.Authorization["policy"].Opa.Rego),
+		"expected in-memory Rego to be migrated to v1, got: %s", authConfig.Spec.Authorization["policy"].Opa.Rego)
+
+	// Cluster spec must NOT have been patched — source manifests are the operator's responsibility.
+	stored := api.AuthConfig{}
+	_ = k8sClient.Get(context.Background(), types.NamespacedName{Name: "test", Namespace: "default"}, &stored)
+	assert.Check(t, !authorization_evaluators.IsRegoV1(stored.Spec.Authorization["policy"].Opa.Rego),
+		"expected cluster spec to remain unchanged (v0), got: %s", stored.Spec.Authorization["policy"].Opa.Rego)
+}
+
+func TestMigrateOPAPolicies_SkipsAlreadyV1InlineRego(t *testing.T) {
+	v1Rego := `allow if { input.context.request.http.method == "GET" }`
+	authConfig := api.AuthConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec: api.AuthConfigSpec{
+			Authorization: map[string]api.AuthorizationSpec{
+				"policy": {
+					AuthorizationMethodSpec: api.AuthorizationMethodSpec{
+						Opa: &api.OpaAuthorizationSpec{Rego: v1Rego},
+					},
+				},
+			},
+		},
+	}
+	k8sClient := newTestK8sClient(&authConfig)
+	reconciler := newTestAuthConfigReconciler(k8sClient, index.NewIndex())
+
+	migrated, err := reconciler.migrateOPAPolicies(context.Background(), &authConfig)
+
+	assert.NilError(t, err)
+	assert.Equal(t, len(migrated), 0)
+
+	// Spec is already valid v1 — no patch should have been issued.
+	assert.Check(t, authorization_evaluators.IsRegoV1(authConfig.Spec.Authorization["policy"].Opa.Rego),
+		"expected v1 Rego to be preserved, got: %s", authConfig.Spec.Authorization["policy"].Opa.Rego)
+}
+
+func TestMigrateOPAPolicies_InvalidRegoReturnsError(t *testing.T) {
+	authConfig := api.AuthConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec: api.AuthConfigSpec{
+			Authorization: map[string]api.AuthorizationSpec{
+				"policy": {
+					AuthorizationMethodSpec: api.AuthorizationMethodSpec{
+						Opa: &api.OpaAuthorizationSpec{Rego: `this is not valid rego %%%`},
+					},
+				},
+			},
+		},
+	}
+	k8sClient := newTestK8sClient(&authConfig)
+	reconciler := newTestAuthConfigReconciler(k8sClient, index.NewIndex())
+
+	_, err := reconciler.migrateOPAPolicies(context.Background(), &authConfig)
+
+	assert.Check(t, err != nil, "expected error for invalid Rego, got nil")
+}
+
+func TestMigrateOPAPolicies_ExternalSourceSkipped(t *testing.T) {
+	authConfig := api.AuthConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec: api.AuthConfigSpec{
+			Authorization: map[string]api.AuthorizationSpec{
+				"policy": {
+					AuthorizationMethodSpec: api.AuthorizationMethodSpec{
+						Opa: &api.OpaAuthorizationSpec{
+							External: &api.ExternalOpaPolicy{
+								HttpEndpointSpec: &api.HttpEndpointSpec{
+									Url: "http://example.com/policy.rego",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	k8sClient := newTestK8sClient(&authConfig)
+	reconciler := newTestAuthConfigReconciler(k8sClient, index.NewIndex())
+
+	migrated, err := reconciler.migrateOPAPolicies(context.Background(), &authConfig)
+
+	// External sources cannot be auto-migrated — no error, just a warning log.
+	assert.NilError(t, err)
+	assert.Equal(t, len(migrated), 0)
 }
 
 func BenchmarkReconcileAuthConfig(b *testing.B) {

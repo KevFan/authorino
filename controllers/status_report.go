@@ -38,6 +38,17 @@ func (m *StatusReportMap) Set(id, reason, message string, hosts []string) {
 	}
 }
 
+// SetMigratedPolicies records the names of OPA policies that are being adapted
+// from Rego v0 to v1 at runtime. Pass nil to clear.
+func (m *StatusReportMap) SetMigratedPolicies(id string, policies []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	current := m.statuses[id]
+	current.MigratedPolicies = policies
+	m.statuses[id] = current
+}
+
 func (m *StatusReportMap) ReadAll() map[string]StatusReport {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -53,8 +64,9 @@ func (m *StatusReportMap) Clear(id string) {
 }
 
 type StatusReport struct {
-	Reason        string
-	Message       string
-	LinkedHosts   []string
-	LastUpdatedAt time.Time
+	Reason           string
+	Message          string
+	LinkedHosts      []string
+	MigratedPolicies []string
+	LastUpdatedAt    time.Time
 }
