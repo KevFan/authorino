@@ -148,6 +148,7 @@ func main() {
 		authServerCmd(authServerOpts),
 		webhookServerCmd(webhookServerOpts),
 		versionCmd(),
+		migrateCmd(),
 	)
 
 	ctx := context.WithValue(context.TODO(), keyAuthServerOptions{}, authServerOpts)
