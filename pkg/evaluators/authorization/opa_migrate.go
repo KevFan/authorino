@@ -7,6 +7,8 @@ import (
 	"github.com/open-policy-agent/opa/v1/format"
 )
 
+// TODO: Remove this file once OPA Rego v0 is no longer supported by Authorino.
+
 const migrateTempPackage = "package authorino_migration\n"
 
 // MigrateRegoV0ToV1 converts an inline Rego snippet (without package declaration)
@@ -53,6 +55,10 @@ func IsRegoV1(snippet string) bool {
 func stripTempPackage(formatted, original string) (string, bool, error) {
 	result := strings.TrimPrefix(formatted, migrateTempPackage)
 	result = strings.TrimLeft(result, "\n")
-	changed := strings.TrimSpace(result) != strings.TrimSpace(original)
+	// OPA's formatter uses tabs for indentation; replace with spaces so that
+	// YAML serializers (including kubectl's) use literal block scalar style (|)
+	// rather than falling back to double-quoted strings.
+	result = strings.ReplaceAll(result, "\t", "  ")
+	changed := strings.TrimSpace(result) != strings.TrimSpace(strings.ReplaceAll(original, "\t", "  "))
 	return result, changed, nil
 }
