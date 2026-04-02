@@ -296,6 +296,7 @@ func updateStatusSummary(authConfig *api.AuthConfig, newLinkedHosts []string) (c
 	return
 }
 
+// TODO: Remove updateStatusOpaV0Migration and its call site once OPA Rego v0 is no longer supported by Authorino.
 // updateStatusOpaV0Migration sets a Warning condition on the AuthConfig when inline OPA
 // policies have been auto-migrated from Rego v0 to v1 syntax, and clears it once no
 // migration is needed. The condition warns that auto-migration will be removed in a

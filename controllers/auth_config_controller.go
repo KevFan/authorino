@@ -240,6 +240,7 @@ func (r *AuthConfigReconciler) cleanConfigs(ctx context.Context, resourceId stri
 	return nil
 }
 
+// TODO: Remove migrateOPAPolicies and its call site once OPA Rego v0 is no longer supported by Authorino.
 // migrateOPAPolicies migrates inline Rego v0 policies to v1 syntax in-memory so the
 // evaluator can compile them under strict v1 mode. The AuthConfig spec is intentionally
 // NOT patched: the in-memory migration keeps the cluster state consistent with the
