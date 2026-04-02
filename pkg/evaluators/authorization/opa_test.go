@@ -22,9 +22,9 @@ import (
 const (
 	opaExtHttpServerMockAddr string = "127.0.0.1:9007"
 	opaInlineRegoDataMock    string = `
-		method = object.get(input.context.request.http, "method", "") { true }
-		path = object.get(input.context.request.http, "path", "") { true }
-		allow {
+		method = object.get(input.context.request.http, "method", "") if { true }
+		path = object.get(input.context.request.http, "path", "") if { true }
+		allow if {
 			method == "GET"
 			path == "/allow"
 		}`
@@ -86,7 +86,7 @@ func TestOPAWithPackageInRego(t *testing.T) {
 }
 
 func TestOPAExternalUrlJsonResponse(t *testing.T) {
-	jsonData := `{"result": {"id": "empty","raw":"package my-rego-123\n\nmethod = object.get(input.context.request.http, \"method\", \"\") { true }\npath = object.get(input.context.request.http, \"path\", \"\") { true }\nallow {\n\tmethod == \"GET\"\n\tpath == \"/allow\"\n}"}}`
+	jsonData := `{"result": {"id": "empty","raw":"package my-rego-123\n\nmethod = object.get(input.context.request.http, \"method\", \"\") if { true }\npath = object.get(input.context.request.http, \"path\", \"\") if { true }\nallow if {\n\tmethod == \"GET\"\n\tpath == \"/allow\"\n}"}}`
 
 	extHttpMetadataServer := httptest.NewHttpServerMock(opaExtHttpServerMockAddr, map[string]httptest.HttpServerMockResponseFunc{
 		"/rego": func() httptest.HttpServerMockResponse {
@@ -134,9 +134,9 @@ func TestOPAExternalUrlWithTTL(t *testing.T) {
 			var rego string
 			if changed {
 				rego = `
-		method = object.get(input.context.request.http, "method", "") { true }
-		path = object.get(input.context.request.http, "path", "") { true }
-		allow {
+		method = object.get(input.context.request.http, "method", "") if { true }
+		path = object.get(input.context.request.http, "path", "") if { true }
+		allow if {
 			method == "POST"
 			path == "/allow"
 		}`
